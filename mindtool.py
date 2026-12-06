@@ -7,6 +7,8 @@ Der Ablageort lässt sich auch in der App unter ⚙ Einstellungen festlegen.
 """
 from __future__ import annotations
 
+__version__ = "1.0.0"
+
 import argparse
 import atexit
 import hashlib
@@ -32,8 +34,28 @@ from urllib.request import url2pathname
 import markdown
 from flask import Flask, abort, jsonify, request, send_from_directory
 
+FROZEN = getattr(sys, "frozen", False)  # als fertige App (Windows/macOS) gestartet
 APP_DIR = Path(__file__).resolve().parent
-VAULT: Path = APP_DIR / "vault"
+RES_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))  # Ort der mitgelieferten Dateien (static/)
+
+
+def default_vault() -> Path:
+    """Als App: Ordner „Mind-Tool“ in den Dokumenten, sonst „vault“ neben dem Skript."""
+    if not FROZEN:
+        return APP_DIR / "vault"
+    docs = Path.home() / "Documents"
+    if os.name == "nt":  # echter „Dokumente“-Ordner, auch wenn er z. B. nach OneDrive umgeleitet ist
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+                docs = Path(buf.value)
+        except Exception:
+            pass
+    return (docs if docs.is_dir() else Path.home()) / "Mind-Tool"
+
+
+VAULT: Path = default_vault()
 META_DIR_NAME = ".mindtool"
 TRASH_DIR_NAME = ".trash"
 ATTACH_DIR_NAME = "Anhänge"  # Bilder, Screenshots und hochgeladene Dateien
@@ -41,7 +63,7 @@ IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif", 
 LOCK_STALE_SECONDS = 3 * 60  # ohne Lebenszeichen gilt eine Sperre nach 3 min als verwaist
 INSTANCE = {"host": socket.gethostname(), "id": uuid.uuid4().hex}
 
-app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
+app = Flask(__name__, static_folder=str(RES_DIR / "static"), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # max. 100 MB pro Upload
 
 # --------------------------------------------------------------------------- #
@@ -622,7 +644,7 @@ def err(e):
 
 @app.get("/")
 def home():
-    return send_from_directory(APP_DIR / "static", "index.html")
+    return send_from_directory(RES_DIR / "static", "index.html")
 
 
 @app.get("/files/<path:rel>")
@@ -1008,7 +1030,7 @@ def admin_get():
     cfg = load_config()
     return jsonify({
         "vault": str(VAULT), "vault_ok": VAULT.is_dir(), "source": VAULT_SOURCE,
-        "default": str(APP_DIR / "vault"), "config_file": str(CONFIG_FILE),
+        "default": str(default_vault()), "config_file": str(CONFIG_FILE),
         "recent": [r for r in cfg.get("recent", []) if r != str(VAULT)],
         "local": is_local_request(), "host": INSTANCE["host"], "notes": count_notes(VAULT),
     })
@@ -1159,7 +1181,10 @@ def main():
     ap.add_argument("--host", default=os.environ.get("MINDTOOL_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("MINDTOOL_PORT", "5055")))
     ap.add_argument("--no-browser", action="store_true")
-    args = ap.parse_args()
+    ap.add_argument("--window", action=argparse.BooleanOptionalAction, default=FROZEN,
+                    help="in einem eigenen App-Fenster statt im Browser öffnen (Standard bei der fertigen App)")
+    # macOS übergibt beim Start aus dem Finder teils "-psn_…" – ignorieren
+    args, _ = ap.parse_known_args()
 
     # Reihenfolge: Startparameter > Umgebungsvariable > Einstellungen > Standard
     cfg = load_config()
@@ -1170,7 +1195,7 @@ def main():
     elif cfg.get("vault"):
         raw, VAULT_SOURCE = cfg["vault"], "Einstellungen"
     else:
-        raw, VAULT_SOURCE = str(APP_DIR / "vault"), "Standard"
+        raw, VAULT_SOURCE = str(default_vault()), "Standard"
     VAULT = Path(raw).expanduser().absolute()
 
     if VAULT_SOURCE == "Standard":
@@ -1179,11 +1204,99 @@ def main():
         print(f"⚠ Ablageort nicht erreichbar: {VAULT}\n  (Netzlaufwerk verbunden?) – in der App unter ⚙ Einstellungen änderbar.")
     atexit.register(release_all_granted)
 
+    if args.window:
+        return run_window(args.host, args.port)
+
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
     print(f"Mind-Tool läuft: {url}\nVault: {VAULT}  ({VAULT_SOURCE})\nBeenden mit Strg+C")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     app.run(host=args.host, port=args.port, debug=False, threaded=True)
+
+
+def run_window(host: str, port: int) -> None:
+    """Startet den Server im Hintergrund und zeigt die Oberfläche in einem App-Fenster.
+
+    Ist der gewünschte Port belegt, wird der nächste freie genommen. Schließen des
+    Fensters beendet die App und gibt eigene Sperren frei. Fehlt die Fensterkomponente,
+    öffnet sich stattdessen der Browser.
+    """
+    import logging
+    from werkzeug.serving import make_server
+
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)  # kein Protokoll jeder Anfrage
+    server = None
+    for p in range(port, port + 20):
+        try:
+            server = make_server(host, p, app, threaded=True)
+            break
+        except OSError:
+            continue
+    if server is None:
+        server = make_server(host, 0, app, threaded=True)
+    url = f"http://{'localhost' if host in ('127.0.0.1', '0.0.0.0') else host}:{server.server_port}/"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        import webview
+    except ImportError:
+        webbrowser.open(url)
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        return
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    class Bridge:
+        """Die Seite meldet hierüber, ob ungespeicherte Änderungen vorliegen."""
+        dirty = False
+
+        def set_dirty(self, flag):
+            Bridge.dirty = bool(flag)
+
+    win = webview.create_window("Mind-Tool", url, width=1280, height=820, min_size=(720, 480),
+                                text_select=True, zoomable=True, js_api=Bridge())
+    closing = {"ready": False}
+
+    def on_closing():
+        """Vor dem Schließen ungespeicherte Änderungen sichern und Sperren freigeben.
+
+        Nur wenn noch etwas ungespeichert ist, wird der erste Versuch abgebrochen: die Seite
+        speichert, danach schließt sich das Fenster (gilt auch für „Beenden“ über Menü oder Dock).
+        """
+        if closing["ready"] or not Bridge.dirty:
+            release_all_granted()
+            return None
+
+        def finish():
+            done = threading.Event()
+            try:
+                win.evaluate_js("window.mindtoolBeforeClose ? mindtoolBeforeClose() : true",
+                                callback=lambda _r: done.set())
+                done.wait(5)
+            except Exception:
+                pass
+            closing["ready"] = True
+            release_all_granted()
+            win.destroy()
+
+        threading.Thread(target=finish, daemon=True).start()
+        return False
+
+    win.events.closing += on_closing
+    webview.start(private_mode=False, storage_path=str(CONFIG_FILE.parent / "webview"), localization={
+        "global.quitConfirmation": "Mind-Tool wirklich beenden?", "global.quit": "Beenden",
+        "global.cancel": "Abbrechen", "global.saveFile": "Datei speichern",
+        "cocoa.menu.about": "Über Mind-Tool", "cocoa.menu.services": "Dienste", "cocoa.menu.view": "Darstellung",
+        "cocoa.menu.edit": "Bearbeiten", "cocoa.menu.hide": "Mind-Tool ausblenden",
+        "cocoa.menu.hideOthers": "Andere ausblenden", "cocoa.menu.showAll": "Alle einblenden",
+        "cocoa.menu.quit": "Mind-Tool beenden", "cocoa.menu.fullscreen": "Vollbildmodus",
+        "cocoa.menu.cut": "Ausschneiden", "cocoa.menu.copy": "Kopieren", "cocoa.menu.paste": "Einsetzen",
+        "cocoa.menu.selectAll": "Alles auswählen",
+        "windows.fileFilter.allFiles": "Alle Dateien", "windows.fileFilter.otherFiles": "Andere Dateitypen",
+    })
+    server.shutdown()
+    release_all_granted()
 
 
 if __name__ == "__main__":

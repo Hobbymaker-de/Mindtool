@@ -1,0 +1,105 @@
+# Baut die Apps für Windows und macOS.
+# Start: manuell unter „Actions → Apps bauen → Run workflow“, durch ein Versions-Tag (v1.0.0)
+# oder automatisch, wenn sich der Bauplan (packaging/, dieser Ablauf) ändert.
+# Bei einem Tag werden die Dateien zusätzlich als Release veröffentlicht.
+#
+# Signieren (optional) über Repository-Secrets:
+#   Windows: WIN_CERT_PFX_BASE64, WIN_CERT_PASSWORD
+#   macOS:   MAC_CERT_P12_BASE64, MAC_CERT_PASSWORD, MAC_SIGN_IDENTITY,
+#            APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD (für die Notarisierung)
+name: Apps bauen
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    paths: ["packaging/**", ".github/workflows/build.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      HAS_CERT: ${{ secrets.WIN_CERT_PFX_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        id: py
+        with:
+          python-version: "3.13"
+      - name: Zertifikat bereitstellen
+        if: ${{ env.HAS_CERT == 'true' }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String("${{ secrets.WIN_CERT_PFX_BASE64 }}"))
+          "WIN_CERT_PFX=$pfx" >> $env:GITHUB_ENV
+      - name: Bauen
+        shell: pwsh
+        env:
+          PYTHON: ${{ steps.py.outputs.python-path }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: packaging\build_windows.ps1 -OwnBootloader
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mind-Tool-Windows
+          path: |
+            dist/*.zip
+            dist/*-Setup.exe
+
+  macos:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15         # Apple Silicon
+            arch: arm64
+          - runner: macos-15-intel   # Intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      HAS_CERT: ${{ secrets.MAC_CERT_P12_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Zertifikat bereitstellen
+        if: ${{ env.HAS_CERT == 'true' }}
+        run: |
+          KC="$RUNNER_TEMP/build.keychain"; P12="$RUNNER_TEMP/cert.p12"
+          echo "${{ secrets.MAC_CERT_P12_BASE64 }}" | base64 --decode > "$P12"
+          security create-keychain -p ci "$KC" && security set-keychain-settings "$KC" && security unlock-keychain -p ci "$KC"
+          security import "$P12" -k "$KC" -P "${{ secrets.MAC_CERT_PASSWORD }}" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci "$KC"
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          echo "MAC_SIGN_IDENTITY=${{ secrets.MAC_SIGN_IDENTITY }}" >> "$GITHUB_ENV"
+          if [ -n "${{ secrets.APPLE_ID }}" ]; then
+            xcrun notarytool store-credentials mindtool --apple-id "${{ secrets.APPLE_ID }}" \
+              --team-id "${{ secrets.APPLE_TEAM_ID }}" --password "${{ secrets.APPLE_APP_PASSWORD }}" --keychain "$KC"
+            echo "MAC_NOTARY_PROFILE=mindtool" >> "$GITHUB_ENV"
+            echo "MAC_NOTARY_KEYCHAIN=$KC" >> "$GITHUB_ENV"
+          fi
+      - name: Bauen
+        run: |
+          ./packaging/build_mac.sh
+          for f in dist/*.dmg; do mv "$f" "${f%-macOS.dmg}-macOS-${{ matrix.arch }}.dmg"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Mind-Tool-macOS-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: out/*

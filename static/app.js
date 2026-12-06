@@ -679,6 +679,10 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   const k = e.key.toLowerCase();
+  // Mac-App: das Fenster hat kein „Widerrufen“ im Menü – ⌘Z / ⌘⇧Z hier selbst ausführen
+  if (k === "z" && isMac && window.pywebview && !e.altKey) {
+    e.preventDefault(); document.execCommand(e.shiftKey ? "redo" : "undo"); return;
+  }
   if (k === "o" || k === "p") { e.preventDefault(); openPalette(); }
   else if (k === "n") { e.preventDefault(); newNote(); }
   else if (k === "e") { e.preventDefault(); toggleMode(); }
@@ -824,6 +828,28 @@ async function reloadContent() {
   renderLockBanner(); updateSaveState();
   if (state.locked) toast("Notiz wurde extern geändert – neu geladen");
 }
+
+// Desktop-App: über ungespeicherte Änderungen informieren, damit sie vor dem Schließen speichern kann
+{
+  let dirty = !!state.dirty;
+  Object.defineProperty(state, "dirty", {
+    enumerable: true,
+    get: () => dirty,
+    set: (v) => {
+      v = !!v;
+      if (v === dirty) return;
+      dirty = v;
+      try { window.pywebview?.api?.set_dirty?.(v); } catch {}
+    },
+  });
+}
+
+// Wird von der Desktop-App vor dem Schließen des Fensters aufgerufen
+window.mindtoolBeforeClose = async () => {
+  try { if (state.dirty) await save(); } catch {}
+  try { await releaseLock(); } catch {}
+  return true;
+};
 
 window.addEventListener("beforeunload", () => {
   if (state.dirty && state.current && !state.foreign) {

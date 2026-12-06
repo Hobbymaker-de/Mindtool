@@ -1,0 +1,3 @@
+# Zusätzlich zu ../requirements.txt für den Bau der App
+pyinstaller==6.22.3
+pywebview==6.2.1

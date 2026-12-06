@@ -8,3 +8,7 @@ vault/
 
 # System
 .DS_Store
+
+# App-Bau
+build/
+dist/

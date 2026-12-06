@@ -4,6 +4,10 @@ Eine schlanke Notiz- und Ideen-App mit Verknüpfungen, Tags und Volltextsuche. A
 
 ## Starten
 
+**Als App:** `Mind-Tool.app` (macOS) bzw. `Mind-Tool.exe` (Windows) öffnet die Notizen in einem eigenen Fenster, ganz ohne Python. Wie die App gebaut wird, steht unter [App bauen](#app-bauen-windows-und-macos). Ohne weitere Einstellung liegen die Notizen dann im Ordner `Dokumente/Mind-Tool`. Beim Schließen des Fensters werden offene Änderungen gespeichert und Sperren freigegeben.
+
+**Aus dem Quellcode:**
+
 - **macOS:** Doppelklick auf `Mind-Tool starten.command` (beim ersten Mal: Rechtsklick → Öffnen)
 - **Windows:** Doppelklick auf `Mind-Tool starten.bat`
 - **Manuell:** `python mindtool.py`
@@ -16,6 +20,7 @@ Optionen:
 python mindtool.py --vault ~/Pfad/zu/Notizen   # Ablageort fest vorgeben (überschreibt die Einstellungen)
 python mindtool.py --port 6000                  # anderer Port
 python mindtool.py --host 0.0.0.0               # im Heimnetz erreichbar machen (z. B. Tablet)
+python mindtool.py --window                     # eigenes Fenster statt Browser (braucht: pip install pywebview)
 ```
 
 ## Funktionen
@@ -99,14 +104,44 @@ Die Sperren liegen als kleine Dateien in `.mindtool/locks/` im Ablageort, damit 
 
 Für ein Team ist ein **gemeinsamer Netzwerkordner** (SMB-Freigabe auf der NAS) am zuverlässigsten, weil Sperren dort sofort für alle sichtbar sind. Bei einem über Synology Drive *synchronisierten* Ordner kommen Sperren erst mit der Sync-Verzögerung an. Für dich allein auf mehreren Geräten ist das kein Problem, im Team kann es in seltenen Fällen zu Überschneidungen kommen. Auch dann geht nichts verloren, weil Mind-Tool bei Konflikten nachfragt.
 
+## App bauen (Windows und macOS)
+
+Die Apps werden mit PyInstaller gebaut. Alles dafür liegt im Ordner `packaging/`.
+
+| System | Befehl | Ergebnis in `dist/` |
+|---|---|---|
+| macOS | `./packaging/build_mac.sh` | `Mind-Tool.app` und `Mind-Tool-<Version>-macOS.dmg` |
+| Windows | `powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -OwnBootloader` | Ordner `Mind-Tool\`, ZIP und – mit [Inno Setup](https://jrsoftware.org/isinfo.php) – `Mind-Tool-<Version>-Setup.exe` |
+
+Gebaut wird immer für das System, auf dem das Skript läuft. Ohne eigenen Windows-Rechner baut GitHub beide Versionen: unter **Actions → Apps bauen → Run workflow**, oder automatisch bei einem Versions-Tag (`git tag v1.0.0 && git push --tags`), dann zusätzlich als Release. Die Mac-Version entsteht dort einmal für Apple Silicon und einmal für Intel.
+
+### Fehlalarme von Virenscannern vermeiden
+
+Mit Python gebaute Programme werden von Virenscannern gelegentlich fälschlich gemeldet, weil Schadsoftware dieselben Werkzeuge verwendet. Der Bau ist deshalb so eingestellt:
+
+- **Ordner statt Einzeldatei** (`onedir`): Die App entpackt sich beim Start nicht in einen temporären Ordner. Genau dieses Verhalten stufen Scanner oft als verdächtig ein.
+- **Kein UPX-Packer:** Komprimierte Programme gelten als auffällig.
+- **Eigener Startteil** (`-OwnBootloader`, Windows): Der Startteil von PyInstaller wird selbst übersetzt, statt den vorgefertigten zu nutzen, der bit-gleich auch in Schadsoftware steckt. Lokal braucht das die „Visual Studio Build Tools“ mit C++; auf GitHub ist alles vorhanden.
+- **Vollständige Versionsangaben** (Hersteller, Produktname, Version) und ein eigenes Symbol.
+
+**Ganz verhindern lässt sich ein Fehlalarm nur durch eine Signatur:**
+
+- **Windows:** Code-Signing-Zertifikat (z. B. „Azure Trusted Signing“ oder ein OV-Zertifikat einer Zertifizierungsstelle). Lokal über `WIN_CERT_THUMBPRINT` bzw. `WIN_CERT_PFX` + `WIN_CERT_PASSWORD`, auf GitHub über die Secrets `WIN_CERT_PFX_BASE64` und `WIN_CERT_PASSWORD`. Ohne Signatur zeigt Windows SmartScreen beim ersten Start „Der Computer wurde durch Windows geschützt“ → **Weitere Informationen → Trotzdem ausführen**.
+- **macOS:** „Developer ID“-Zertifikat aus dem Apple Developer Program, dazu Notarisierung (`MAC_SIGN_IDENTITY`, `MAC_NOTARY_PROFILE`; auf GitHub die Secrets, die oben in `.github/workflows/build.yml` stehen). Ohne Signatur beim ersten Öffnen: **Rechtsklick → Öffnen** bzw. unter macOS 15 **Systemeinstellungen → Datenschutz & Sicherheit → Dennoch öffnen**.
+- Meldet ein Scanner die App trotzdem, kann sie beim Hersteller als Fehlalarm eingereicht werden (Microsoft: <https://www.microsoft.com/wdsi/filesubmission>).
+
+Das Symbol wird mit `packaging/make_icon.py` erzeugt (braucht Pillow), die Versionsnummer steht in `mindtool.py` (`__version__`).
+
 ## Dateien
 
 ```
 mindtool.py               Server (Python/Flask)
 static/                   Oberfläche (HTML/CSS/JS, ohne Internet-Abhängigkeiten)
+packaging/                Bau der Apps für Windows und macOS (PyInstaller)
 vault/                    Standard-Ablageort deiner Notizen (.md)
 <Ablageort>/.mindtool/    Sperrdateien
 <Ablageort>/Anhänge/      Bilder, Screenshots und hochgeladene Dateien
 <Ablageort>/.trash/       Papierkorb
 ~/.mindtool/config.json   Einstellungen dieses Rechners (Ablageort)
+~/.mindtool/webview/      Daten des App-Fensters (z. B. Ansichtseinstellungen)
 ```
