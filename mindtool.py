@@ -3,22 +3,31 @@
 
 Alle Notizen sind ganz normale Markdown-Dateien in einem Ordner ("Vault").
 Start:  python mindtool.py [--vault PFAD] [--port 5055] [--host 127.0.0.1]
+Der Ablageort lässt sich auch in der App unter ⚙ Einstellungen festlegen.
 """
 from __future__ import annotations
 
 import argparse
 import atexit
+import hashlib
+import html as htmllib
 import json
+import mimetypes
 import os
+import posixpath
 import re
 import shutil
 import socket
+import subprocess
+import sys
 import threading
 import time
 import uuid
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote, unquote, urlparse
+from urllib.request import url2pathname
 
 import markdown
 from flask import Flask, abort, jsonify, request, send_from_directory
@@ -27,10 +36,13 @@ APP_DIR = Path(__file__).resolve().parent
 VAULT: Path = APP_DIR / "vault"
 META_DIR_NAME = ".mindtool"
 TRASH_DIR_NAME = ".trash"
-LOCK_STALE_SECONDS = 5 * 60  # ohne Lebenszeichen gilt eine Sperre nach 5 min als verwaist
+ATTACH_DIR_NAME = "Anhänge"  # Bilder, Screenshots und hochgeladene Dateien
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif", ".heic"}
+LOCK_STALE_SECONDS = 3 * 60  # ohne Lebenszeichen gilt eine Sperre nach 3 min als verwaist
 INSTANCE = {"host": socket.gethostname(), "id": uuid.uuid4().hex}
 
 app = Flask(__name__, static_folder=str(APP_DIR / "static"), static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = 100 * 1024 * 1024  # max. 100 MB pro Upload
 
 # --------------------------------------------------------------------------- #
 # Markdown-Analyse (Tags, Links)
@@ -232,7 +244,82 @@ def normalize_blocks(text: str) -> str:
     return "\n".join(out)
 
 
-def render(text: str, idx: dict[str, dict] | None = None) -> str:
+EXTERNAL_RE = re.compile(r"^(?:[a-z][a-z0-9+.\-]*:|#|/)", re.I)
+URL_ATTR_RE = re.compile(r'<(img|a)\b([^>]*?)\s(src|href)="([^"]*)"')
+MD_LINK_RE = re.compile(r"(!?\[[^\]\n]*\]\()(<[^>\n]+>|[^)\s]+)(\))")
+
+
+def md_dest(path: str) -> str:
+    """Linkziel für Markdown – mit Leerzeichen/Klammern in spitzen Klammern."""
+    return f"<{path}>" if re.search(r"[\s()<>]", path) else path
+
+
+def resolve_file(note_rel: str, url: str) -> str | None:
+    """Relativen Link aus einer Notiz auf eine Datei im Vault auflösen.
+    Fallbacks, falls die Notiz verschoben wurde: Pfad ab Vault-Wurzel, dann Dateiname in "Anhänge"."""
+    path = unquote(url.split("#")[0].split("?")[0])
+    if not path:
+        return None
+    candidates = [posixpath.normpath(posixpath.join(posixpath.dirname(note_rel), path)),
+                  posixpath.normpath(path.lstrip("./").replace("../", "")),
+                  f"{ATTACH_DIR_NAME}/{posixpath.basename(path)}"]
+    for c in candidates:
+        if not c.startswith("..") and (VAULT / c).exists():
+            return c
+    first = candidates[0]
+    return None if first.startswith("..") else first
+
+
+def rewrite_urls(html: str, note_rel: str, idx: dict[str, dict]) -> str:
+    """Relative Bild-/Dateilinks auf /files/… umbiegen, .md-Links als Notizlinks behandeln,
+    file://-Links als lokale Dateilinks markieren."""
+    def fix(m):
+        tag, attrs, attr, url = m.groups()
+        raw = htmllib.unescape(url)
+        head = f"<{tag}{attrs} "
+        if raw.lower().startswith("file:"):
+            return f'{head}{attr}="{url}" class="filelink" title="{esc(file_url_to_path(raw))}"'
+        if EXTERNAL_RE.match(raw):
+            return m.group(0)
+        target = resolve_file(note_rel, raw)
+        if not target:
+            return m.group(0)
+        if tag == "a" and target.lower().endswith(".md"):
+            cls = "wikilink" + ("" if target in idx else " missing")
+            return f'{head}href="#" class="{cls}" data-target="{esc(target)}"'
+        src = "/files/" + quote(target)
+        if tag == "img":
+            return f'{head}{attr}="{src}" loading="lazy"'
+        return f'{head}{attr}="{src}" class="attachment" data-file="{esc(target)}" target="_blank"'
+    return URL_ATTR_RE.sub(fix, html)
+
+
+def relink(text: str, old_dir: str, new_dir: str, moved_prefix: str | None = None) -> str:
+    """Relative Links einer verschobenen Notiz an den neuen Ort anpassen."""
+    def fix(m):
+        dest = m.group(2)
+        angle = dest.startswith("<")
+        raw = dest[1:-1] if angle else dest
+        if EXTERNAL_RE.match(raw):
+            return m.group(0)
+        path, sep, frag = raw.partition("#")
+        target = posixpath.normpath(posixpath.join(old_dir, unquote(path)))
+        if target.startswith("..") or (moved_prefix and (target + "/").startswith(moved_prefix + "/")):
+            return m.group(0)
+        new = posixpath.relpath(target, new_dir or ".")
+        return m.group(1) + md_dest(new + sep + frag) + m.group(3)
+    return "".join(c if code else MD_LINK_RE.sub(fix, c) for code, c in split_code(text))
+
+
+def file_url_to_path(url: str) -> str:
+    u = urlparse(url)
+    path = url2pathname(u.path) if os.name == "nt" else unquote(u.path)
+    if u.netloc and u.netloc.lower() != "localhost":  # Netzwerkpfad file://NAS/freigabe/…
+        return ("\\\\" + u.netloc if os.name == "nt" else "//" + u.netloc) + path
+    return path
+
+
+def render(text: str, idx: dict[str, dict] | None = None, note_rel: str = "") -> str:
     idx = idx if idx is not None else index()
     body = normalize_blocks(FRONTMATTER_RE.sub("", text, count=1))
     out = []
@@ -252,6 +339,7 @@ def render(text: str, idx: dict[str, dict] | None = None) -> str:
             return f'<a class="{cls}" data-target="{data}" href="#">{esc(label)}</a>'
 
         chunk = WIKILINK_RE.sub(wl, chunk)
+        chunk = re.sub(r"~~(?=\S)(.+?)(?<=\S)~~", r"<del>\1</del>", chunk)  # durchgestrichen
         chunk = TAG_RE.sub(
             lambda m: m.group(0)
             if m.group(1).replace("_", "").isdigit()
@@ -261,9 +349,11 @@ def render(text: str, idx: dict[str, dict] | None = None) -> str:
         out.append(chunk)
     html = markdown.markdown(
         "".join(out),
-        extensions=["extra", "sane_lists", "nl2br", "toc"],
+        extensions=["extra", "sane_lists", "nl2br", "toc", "codehilite"],
+        extension_configs={"codehilite": {"css_class": "highlight", "guess_lang": False}},
         output_format="html5",
     )
+    html = rewrite_urls(html, note_rel, idx)
     # Aufgabenlisten: - [ ] / - [x]
     counter = {"n": 0}
 
@@ -281,48 +371,21 @@ def render(text: str, idx: dict[str, dict] | None = None) -> str:
 
 
 # --------------------------------------------------------------------------- #
-# Sperre ("nicht gleichzeitig von mehreren Geräten")
+# Sperren pro Notiz
+#   Lesen ist immer und für alle gleichzeitig möglich. Wer eine Notiz
+#   bearbeitet, sperrt nur diese eine Datei. Die Sperrdateien liegen in
+#   <vault>/.mindtool/locks/, damit sie auf jedem Rechner sichtbar sind, der
+#   denselben Ordner nutzt (Netzwerkfreigabe, Synology Drive, …).
 # --------------------------------------------------------------------------- #
-def lock_file() -> Path:
-    return VAULT / META_DIR_NAME / "lock.json"
+_granted: dict[str, str] = {}  # rel_pfad -> client_id (von diesem Prozess vergebene Sperren)
 
 
-def read_lock() -> dict | None:
-    try:
-        return json.loads(lock_file().read_text(encoding="utf-8"))
-    except Exception:
-        return None
+def locks_dir() -> Path:
+    return VAULT / META_DIR_NAME / "locks"
 
 
-def write_lock() -> None:
-    lock_file().parent.mkdir(parents=True, exist_ok=True)
-    old = read_lock()
-    data = {
-        "host": INSTANCE["host"],
-        "id": INSTANCE["id"],
-        "pid": os.getpid(),
-        "heartbeat": time.time(),
-        "since": (old.get("since") if is_mine(old) else None) or time.time(),
-    }
-    tmp = lock_file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, lock_file())
-
-
-def is_mine(lock: dict | None) -> bool:
-    return bool(lock) and lock.get("id") == INSTANCE["id"]
-
-
-def lock_status() -> dict:
-    lock = read_lock()
-    if not lock or is_mine(lock):
-        return {"state": "free" if not lock else "mine", "host": INSTANCE["host"]}
-    age = time.time() - float(lock.get("heartbeat", 0))
-    same_host = lock.get("host") == INSTANCE["host"]
-    if age > LOCK_STALE_SECONDS or (same_host and not pid_alive(lock.get("pid"))):
-        return {"state": "stale", "other": lock.get("host"), "age": int(age), "host": INSTANCE["host"]}
-    return {"state": "foreign", "other": lock.get("host"), "age": int(age), "same_host": same_host,
-            "host": INSTANCE["host"]}
+def lock_path(rel: str) -> Path:
+    return locks_dir() / (hashlib.sha1(rel.lower().encode("utf-8")).hexdigest() + ".json")
 
 
 def pid_alive(pid) -> bool:
@@ -335,29 +398,224 @@ def pid_alive(pid) -> bool:
         return False
 
 
-def release_lock() -> None:
-    if is_mine(read_lock()):
+def _raw_lock(rel: str) -> dict | None:
+    try:
+        return json.loads(lock_path(rel).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def is_stale(d: dict) -> bool:
+    if time.time() - float(d.get("heartbeat", 0)) > LOCK_STALE_SECONDS:
+        return True
+    # Server auf diesem Rechner ist abgestürzt/beendet → Sperre verwaist
+    return d.get("host") == INSTANCE["host"] and d.get("server") != INSTANCE["id"] and not pid_alive(d.get("pid"))
+
+
+def active_lock(rel: str) -> dict | None:
+    d = _raw_lock(rel)
+    return None if not d or is_stale(d) else d
+
+
+def client_id() -> str:
+    cid = request.headers.get("X-Client", "")
+    if not cid:  # sendBeacon kann keine Header setzen
+        cid = (request.get_json(silent=True, force=True) or {}).get("client", "")
+    return str(cid)[:64]
+
+
+def client_user() -> str:
+    name = unquote(request.headers.get("X-User", "")).strip()[:60]
+    return name or INSTANCE["host"]
+
+
+def lock_info(d: dict | None) -> dict | None:
+    if not d:
+        return None
+    return {"user": d.get("user"), "host": d.get("host"), "since": d.get("since"),
+            "age": int(time.time() - float(d.get("heartbeat", 0)))}
+
+
+def foreign_lock(rel: str) -> dict | None:
+    d = active_lock(rel)
+    return d if d and d.get("client") != client_id() else None
+
+
+def acquire_lock(rel: str, force: bool = False) -> tuple[bool, dict | None]:
+    cid = client_id()
+    if not cid:
+        abort(400, "Client-Kennung fehlt")
+    cur = active_lock(rel)
+    if cur and cur.get("client") != cid and not force:
+        return False, cur
+    data = {
+        "path": rel, "client": cid, "user": client_user(), "host": INSTANCE["host"],
+        "server": INSTANCE["id"], "pid": os.getpid(), "heartbeat": time.time(),
+        "since": cur.get("since") if cur and cur.get("client") == cid else time.time(),
+    }
+    p = lock_path(rel)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    if not p.exists():
+        try:  # atomar anlegen – gewinnt bei gleichzeitigem Zugriff nur einer
+            fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+        except FileExistsError:
+            other = active_lock(rel)
+            if other and other.get("client") != cid and not force:
+                return False, other
+            _write_lock(p, data)
+    else:
+        _write_lock(p, data)
+    check = active_lock(rel)
+    if not check or check.get("client") != cid:
+        return False, check
+    _granted[rel] = cid
+    return True, check
+
+
+def _write_lock(p: Path, data: dict) -> None:
+    tmp = p.with_name(f"{p.name}.{uuid.uuid4().hex[:8]}.tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, p)
+
+
+def release_lock(rel: str, cid: str | None = None) -> None:
+    cid = cid or client_id()
+    d = _raw_lock(rel)
+    if d and d.get("client") == cid:
         try:
-            lock_file().unlink()
+            lock_path(rel).unlink()
         except FileNotFoundError:
             pass
+    _granted.pop(rel, None)
 
 
-def require_write():
-    st = lock_status()
-    if st["state"] == "foreign":
-        abort(423, f"Der Vault ist gerade auf '{st['other']}' geöffnet. Bitte dort schließen oder übernehmen.")
-    if st["state"] != "mine":
-        write_lock()
+def release_all_granted() -> None:
+    """Beim Beenden oder Wechsel des Vaults alle von hier vergebenen Sperren lösen."""
+    for rel, cid in list(_granted.items()):
+        d = _raw_lock(rel)
+        if d and d.get("client") == cid and d.get("server") == INSTANCE["id"]:
+            try:
+                lock_path(rel).unlink()
+            except FileNotFoundError:
+                pass
+    _granted.clear()
+
+
+def all_locks() -> dict[str, dict]:
+    out = {}
+    try:
+        files = list(locks_dir().glob("*.json"))
+    except OSError:
+        return out
+    for f in files:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if d.get("path") and not is_stale(d):
+            out[d["path"]] = d
+    return out
+
+
+def require_unlocked(rel: str) -> None:
+    d = foreign_lock(rel)
+    if d:
+        abort(423, f"„{note_title(rel)}“ wird gerade von {d.get('user')} ({d.get('host')}) bearbeitet.")
+
+
+def require_unlocked_tree(folder_rel: str) -> None:
+    prefix = folder_rel.rstrip("/") + "/"
+    for rel, d in all_locks().items():
+        if rel.startswith(prefix) and d.get("client") != client_id():
+            abort(423, f"„{note_title(rel)}“ im Ordner wird gerade von {d.get('user')} bearbeitet.")
+
+
+def require_vault() -> None:
+    if not VAULT.is_dir():
+        abort(503, f"Der Ablageort ist nicht erreichbar: {VAULT}")
+
+
+# --------------------------------------------------------------------------- #
+# Einstellungen (pro Rechner, nicht im Vault)
+# --------------------------------------------------------------------------- #
+CONFIG_FILE = Path.home() / ".mindtool" / "config.json"
+VAULT_SOURCE = "Standard"
+
+
+def load_config() -> dict:
+    try:
+        return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def save_config(cfg: dict) -> None:
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text(json.dumps(cfg, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def is_local_request() -> bool:
+    return request.remote_addr in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+
+
+def require_local() -> None:
+    if not is_local_request():
+        abort(403, "Die Einstellungen können nur direkt auf dem Rechner geändert werden, auf dem der Server läuft.")
+
+
+def count_notes(p: Path, limit: int = 1000, max_depth: int = 99) -> int:
+    n = 0
+    base_depth = len(p.parts)
+    try:
+        for root, dirs, files in os.walk(p):
+            depth = len(Path(root).parts) - base_depth
+            dirs[:] = [d for d in dirs if not d.startswith(".")] if depth < max_depth else []
+            n += sum(1 for f in files if f.lower().endswith(".md"))
+            if n >= limit:
+                break
+    except OSError:
+        pass
+    return n
+
+
+def roots() -> list[dict]:
+    out = [{"label": "Benutzerordner", "path": str(Path.home())}]
+    if os.name == "nt":
+        import string
+        out += [{"label": f"Laufwerk {d}:", "path": f"{d}:\\"} for d in string.ascii_uppercase if Path(f"{d}:\\").exists()]
+    else:
+        vol = Path("/Volumes")
+        if vol.is_dir():  # macOS: eingebundene Netzlaufwerke
+            out += [{"label": v.name, "path": str(v)} for v in sorted(vol.iterdir()) if v.is_dir()]
+        for extra in ("/mnt", "/media"):
+            if Path(extra).is_dir():
+                out.append({"label": extra, "path": extra})
+    syno = Path.home() / "SynologyDrive"
+    if syno.is_dir():
+        out.insert(1, {"label": "SynologyDrive", "path": str(syno)})
+    return out
+
+
+def switch_vault(p: Path) -> None:
+    global VAULT
+    release_all_granted()
+    VAULT = p
+    with _cache_lock:
+        _cache.clear()
 
 
 # --------------------------------------------------------------------------- #
 # API
 # --------------------------------------------------------------------------- #
 @app.errorhandler(400)
+@app.errorhandler(403)
 @app.errorhandler(404)
 @app.errorhandler(409)
+@app.errorhandler(413)
 @app.errorhandler(423)
+@app.errorhandler(503)
 def err(e):
     return jsonify({"error": getattr(e, "description", str(e))}), e.code
 
@@ -375,18 +633,27 @@ def files(rel):
 
 @app.get("/api/info")
 def info():
-    return jsonify({"vault": str(VAULT), "host": INSTANCE["host"]})
+    return jsonify({"vault": str(VAULT), "vault_ok": VAULT.is_dir(), "host": INSTANCE["host"],
+                    "local": is_local_request()})
 
 
 @app.get("/api/tree")
 def tree():
+    require_vault()
     idx = index()
     folders = []
     for root, dirs, _ in os.walk(VAULT):
         dirs[:] = [d for d in dirs if not d.startswith(".")]
         for d in dirs:
-            folders.append(rel_of(Path(root) / d))
-    notes = [{"path": e["path"], "title": e["title"], "mtime": e["mtime"], "tags": e["tags"]} for e in idx.values()]
+            rel = rel_of(Path(root) / d)
+            if (rel + "/").startswith(ATTACH_DIR_NAME + "/") and not any(
+                    k.startswith(rel + "/") for k in idx):
+                continue  # Ordner nur mit Bildern/Anhängen nicht im Notizbaum zeigen
+            folders.append(rel)
+    cid = client_id()
+    locks = {rel: {**lock_info(d), "mine": d.get("client") == cid} for rel, d in all_locks().items()}
+    notes = [{"path": e["path"], "title": e["title"], "mtime": e["mtime"], "tags": e["tags"],
+              "lock": locks.get(e["path"])} for e in idx.values()]
     return jsonify({"folders": sorted(folders, key=str.lower), "notes": notes})
 
 
@@ -404,8 +671,8 @@ def tags():
 
 @app.get("/api/note")
 def get_note():
-    rel = request.args.get("path", "")
-    p = safe_path(rel, must_exist=True)
+    require_vault()
+    p = safe_path(request.args.get("path", ""), must_exist=True)
     idx = index()
     rel = rel_of(p)
     e = idx.get(rel) or {"content": read_text(p), "mtime": p.stat().st_mtime, "tags": []}
@@ -416,28 +683,37 @@ def get_note():
         "mtime": e["mtime"],
         "tags": e["tags"],
         "backlinks": backlinks_for(rel, idx),
+        "lock": lock_info(foreign_lock(rel)),
     })
 
 
-@app.get("/api/mtime")
-def get_mtime():
+@app.get("/api/status")
+def note_status():
+    """Änderungszeit + Sperrstatus einer Notiz (wird regelmäßig abgefragt)."""
     p = safe_path(request.args.get("path", ""))
-    return jsonify({"mtime": p.stat().st_mtime if p.exists() else None})
+    rel = rel_of(p)
+    d = active_lock(rel)
+    return jsonify({
+        "mtime": p.stat().st_mtime if p.exists() else None,
+        "lock": lock_info(d) if d and d.get("client") != client_id() else None,
+        "mine": bool(d and d.get("client") == client_id()),
+    })
 
 
 @app.put("/api/note")
 def save_note():
-    require_write()
+    require_vault()
     data = request.get_json(force=True)
     p = safe_path(data.get("path", ""))
     if p.suffix.lower() != ".md":
         abort(400, "Nur .md-Dateien")
+    require_unlocked(rel_of(p))
     base = data.get("base_mtime")
     if p.exists() and base is not None and not data.get("force"):
         if abs(p.stat().st_mtime - float(base)) > 0.001:
             abort(409, "Die Datei wurde inzwischen außerhalb der App geändert.")
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f".{p.name}.tmp")
+    tmp = p.with_name(f".{p.name}.{uuid.uuid4().hex[:6]}.tmp")
     tmp.write_text(data.get("content", ""), encoding="utf-8")
     os.replace(tmp, p)
     return jsonify({"ok": True, "mtime": p.stat().st_mtime, "tags": extract_tags(data.get("content", ""))})
@@ -445,7 +721,7 @@ def save_note():
 
 @app.post("/api/note")
 def create_note():
-    require_write()
+    require_vault()
     data = request.get_json(force=True)
     rel = (data.get("path") or "").strip()
     if not rel.lower().endswith(".md"):
@@ -459,13 +735,17 @@ def create_note():
             p = Path(f"{base} {i}.md")
             i += 1
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(data.get("content", ""), encoding="utf-8")
+    try:  # nicht überschreiben, falls jemand anderes die Datei gerade angelegt hat
+        with open(p, "x", encoding="utf-8") as f:
+            f.write(data.get("content", ""))
+    except FileExistsError:
+        pass
     return jsonify({"path": rel_of(p)})
 
 
 @app.post("/api/folder")
 def create_folder():
-    require_write()
+    require_vault()
     p = safe_path(request.get_json(force=True).get("path", ""))
     p.mkdir(parents=True, exist_ok=True)
     return jsonify({"path": rel_of(p)})
@@ -474,9 +754,14 @@ def create_folder():
 @app.post("/api/rename")
 def rename():
     """Benennt Notiz oder Ordner um/verschiebt sie und passt [[Links]] an."""
-    require_write()
+    require_vault()
     data = request.get_json(force=True)
     src = safe_path(data.get("old", ""), must_exist=True)
+    old_rel = rel_of(src)
+    if src.is_dir():
+        require_unlocked_tree(old_rel)
+    else:
+        require_unlocked(old_rel)
     new_rel = (data.get("new") or "").strip()
     if src.is_file() and not new_rel.lower().endswith(".md"):
         new_rel += ".md"
@@ -484,20 +769,35 @@ def rename():
     if dst.exists():
         abort(409, "Ziel existiert bereits")
     idx_before = index()
-    old_rel = rel_of(src)
+    had_lock = src.is_file() and bool(active_lock(old_rel))
     dst.parent.mkdir(parents=True, exist_ok=True)
+    moved_notes = []
+    if src.is_dir():
+        moved_notes = [rel for rel in idx_before if rel.startswith(old_rel + "/")]
     shutil.move(str(src), str(dst))
-    updated = 0
+    new_base = rel_of(dst)
+    if src.suffix.lower() == ".md" or moved_notes:
+        pairs = [(old_rel, new_base)] if not moved_notes else \
+                [(r, new_base + r[len(old_rel):]) for r in moved_notes]
+        for o, n in pairs:
+            if posixpath.dirname(o) == posixpath.dirname(n):
+                continue
+            np_ = VAULT / n
+            text = read_text(np_)
+            fixed = relink(text, posixpath.dirname(o), posixpath.dirname(n), old_rel if moved_notes else None)
+            if fixed != text:
+                np_.write_text(fixed, encoding="utf-8")
+    updated, skipped = 0, 0
     if dst.is_file():
         new_rel = rel_of(dst)
+        if had_lock:  # eigene Sperre zieht mit um
+            release_lock(old_rel)
+            acquire_lock(new_rel)
         new_name = note_title(new_rel)
         for other, e in idx_before.items():
-            if other == old_rel:
-                other_path = dst
-            else:
-                other_path = VAULT / other
             if not e["links"]:
                 continue
+            other_path = dst if other == old_rel else VAULT / other
 
             def repl(m):
                 target = m.group(2)
@@ -513,28 +813,267 @@ def rename():
                 chunk if is_code else WIKILINK_RE.sub(repl, chunk) for is_code, chunk in split_code(text)
             )
             if new_text != text:
+                if foreign_lock(rel_of(other_path)):
+                    skipped += 1  # wird gerade von jemand anderem bearbeitet
+                    continue
                 other_path.write_text(new_text, encoding="utf-8")
                 updated += 1
-    return jsonify({"path": rel_of(dst), "updated_links": updated})
+    return jsonify({"path": rel_of(dst), "updated_links": updated, "skipped_links": skipped})
 
 
 @app.delete("/api/note")
 def delete():
     """Verschiebt in den Papierkorb (.trash im Vault), statt endgültig zu löschen."""
-    require_write()
+    require_vault()
     p = safe_path(request.args.get("path", ""), must_exist=True)
+    rel = rel_of(p)
+    if p.is_dir():
+        require_unlocked_tree(rel)
+    else:
+        require_unlocked(rel)
     trash = VAULT / TRASH_DIR_NAME
-    target = trash / rel_of(p)
+    target = trash / rel
     if target.exists():
         target = target.with_name(f"{target.stem} {datetime.now():%Y%m%d-%H%M%S}{target.suffix}")
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(p), str(target))
+    if p.suffix.lower() == ".md":
+        release_lock(rel)
+    return jsonify({"ok": True})
+
+
+@app.post("/api/lock")
+def api_lock():
+    """Notiz zum Bearbeiten sperren. force=True übernimmt eine fremde Sperre."""
+    data = request.get_json(force=True)
+    p = safe_path(data.get("path", ""), must_exist=True)
+    ok, d = acquire_lock(rel_of(p), bool(data.get("force")))
+    return jsonify({"ok": ok, "lock": None if ok else lock_info(d)})
+
+
+@app.post("/api/lock/heartbeat")
+def api_heartbeat():
+    """Hält die eigene Sperre am Leben. ok=False → Sperre wurde übernommen."""
+    rel = rel_of(safe_path(request.get_json(force=True).get("path", "")))
+    d = _raw_lock(rel)
+    if d and d.get("client") == client_id():
+        d["heartbeat"] = time.time()
+        _write_lock(lock_path(rel), d)
+        _granted[rel] = d["client"]
+        return jsonify({"ok": True})
+    if not active_lock(rel):  # Sperre war verwaist/weg → neu holen
+        ok, d = acquire_lock(rel)
+        return jsonify({"ok": ok, "lock": None if ok else lock_info(d)})
+    return jsonify({"ok": False, "lock": lock_info(active_lock(rel))})
+
+
+@app.post("/api/lock/release")
+def api_release():
+    data = request.get_json(silent=True, force=True) or {}
+    if data.get("path"):
+        release_lock(rel_of(safe_path(data["path"])), client_id())
     return jsonify({"ok": True})
 
 
 @app.post("/api/render")
 def api_render():
-    return jsonify({"html": render(request.get_json(force=True).get("content", ""))})
+    data = request.get_json(force=True)
+    note = data.get("path", "")
+    return jsonify({"html": render(data.get("content", ""), note_rel=rel_of(safe_path(note)) if note else "")})
+
+
+# ------------------------------------------------ Anhänge, Dateien, Code-Farben
+def clean_filename(name: str) -> str:
+    name = Path((name or "").replace("\\", "/")).name
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "-", name).strip(" .")
+    return name[:120] or "datei"
+
+
+def link_from(note_rel: str, target_rel: str) -> str:
+    note_dir = posixpath.dirname(note_rel) if note_rel else ""
+    return posixpath.relpath(target_rel, note_dir or ".")
+
+
+def md_for(note_rel: str, target_rel: str) -> tuple[str, bool]:
+    link = md_dest(link_from(note_rel, target_rel))
+    name = posixpath.basename(target_rel)
+    if Path(name).suffix.lower() in IMAGE_EXT:
+        return f"![{Path(name).stem}]({link})", True
+    if name.lower().endswith(".md"):
+        return f"[{Path(name).stem}]({link})", False
+    return f"[{name}]({link})", False
+
+
+@app.post("/api/upload")
+def upload():
+    """Bild/Screenshot/Datei in den Ordner "Anhänge" des Ablageorts kopieren."""
+    require_vault()
+    f = request.files.get("file")
+    if not f:
+        abort(400, "Keine Datei übertragen")
+    name = clean_filename(f.filename or "")
+    ext = Path(name).suffix.lower() or mimetypes.guess_extension(f.mimetype or "") or ".bin"
+    if request.form.get("screenshot") or name.lower() in ("image.png", "blob", "datei", "pasted graphic.png"):
+        name = f"Screenshot {datetime.now():%Y-%m-%d %H-%M-%S}{'.jpg' if ext == '.jpe' else ext}"
+    folder = VAULT / ATTACH_DIR_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / name
+    i = 1
+    while target.exists():
+        target = folder / f"{Path(name).stem} {i}{Path(name).suffix}"
+        i += 1
+    f.save(target)
+    note = request.form.get("note", "")
+    note_rel = rel_of(safe_path(note)) if note else ""
+    md, is_img = md_for(note_rel, rel_of(target))
+    return jsonify({"path": rel_of(target), "markdown": md, "image": is_img})
+
+
+@app.get("/api/files")
+def list_files():
+    """Alle Dateien im Ablageort (für "Datei verlinken")."""
+    require_vault()
+    note = request.args.get("note", "")
+    note_rel = rel_of(safe_path(note)) if note else ""
+    out = []
+    for root, dirs, fs in os.walk(VAULT):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for fn in sorted(fs, key=str.lower):
+            if fn.startswith(".") or fn.endswith(".tmp"):
+                continue
+            fp = Path(root) / fn
+            rel = rel_of(fp)
+            if rel == note_rel:
+                continue
+            md, is_img = md_for(note_rel, rel)
+            try:
+                size = fp.stat().st_size
+            except OSError:
+                size = 0
+            out.append({"path": rel, "size": size, "image": is_img, "note": fn.lower().endswith(".md"), "markdown": md})
+            if len(out) >= 3000:
+                return jsonify(out)
+    return jsonify(out)
+
+
+OPEN_EXT = {".pdf", ".txt", ".md", ".csv", ".rtf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt",
+            ".ods", ".odp", ".pages", ".numbers", ".key", ".vsdx", ".mpp", ".zip", ".mp3", ".mp4", ".mov", ".wav",
+            ".m4a", ".html", ".htm", ".json", ".xml", ".log", ".eml", ".msg"} | IMAGE_EXT
+
+
+@app.post("/api/open")
+def open_file():
+    """Verlinkte Datei mit dem passenden Programm öffnen (nur am Server-Rechner).
+    Unbekannte Dateitypen (z. B. Programme, Skripte) werden nur im Finder/Explorer gezeigt."""
+    require_local()
+    data = request.get_json(force=True)
+    if data.get("vault_path"):
+        fp = safe_path(data["vault_path"], must_exist=True)
+    else:
+        raw = (data.get("path") or "").strip()
+        fp = Path(file_url_to_path(raw) if raw.lower().startswith("file:") else raw).expanduser()
+    if not fp.exists():
+        abort(404, f"Datei nicht gefunden: {fp}")
+    reveal = fp.suffix.lower() not in OPEN_EXT and not (fp.is_dir() and fp.suffix.lower() != ".app")
+    try:
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(fp)] if reveal else ["open", str(fp)])
+        elif os.name == "nt":
+            if reveal:
+                subprocess.Popen(["explorer", "/select,", str(fp)])
+            else:
+                os.startfile(str(fp))  # noqa
+        else:
+            subprocess.Popen(["xdg-open", str(fp.parent if reveal else fp)])
+    except OSError as e:
+        abort(400, f"Konnte nicht geöffnet werden: {e}")
+    return jsonify({"ok": True, "revealed": reveal, "path": str(fp)})
+
+
+@app.get("/highlight.css")
+def highlight_css():
+    """Farben für Codeblöcke (hell/dunkel) – erzeugt von Pygments, falls installiert."""
+    try:
+        from pygments.formatters import HtmlFormatter
+        css = (HtmlFormatter(style="github-dark").get_style_defs(":root:not(.light) .highlight") + "\n" +
+               HtmlFormatter(style="default").get_style_defs(":root.light .highlight"))
+    except Exception:
+        css = "/* Pygments nicht installiert – Code ohne Farben */"
+    return app.response_class(css, mimetype="text/css")
+
+
+# ------------------------------- Einstellungen ----------------------------- #
+@app.get("/api/admin")
+def admin_get():
+    cfg = load_config()
+    return jsonify({
+        "vault": str(VAULT), "vault_ok": VAULT.is_dir(), "source": VAULT_SOURCE,
+        "default": str(APP_DIR / "vault"), "config_file": str(CONFIG_FILE),
+        "recent": [r for r in cfg.get("recent", []) if r != str(VAULT)],
+        "local": is_local_request(), "host": INSTANCE["host"], "notes": count_notes(VAULT),
+    })
+
+
+@app.get("/api/admin/browse")
+def admin_browse():
+    require_local()
+    raw = request.args.get("path") or str(VAULT if VAULT.is_dir() else Path.home())
+    p = Path(raw).expanduser()
+    if not p.is_dir():
+        abort(404, f"Ordner nicht gefunden: {p}")
+    try:
+        dirs = sorted(({"name": d.name, "path": str(d)} for d in p.iterdir()
+                       if d.is_dir() and not d.name.startswith(".")), key=lambda x: x["name"].lower())
+    except PermissionError:
+        abort(403, "Keine Berechtigung für diesen Ordner")
+    parent = str(p.parent) if p.parent != p else None
+    return jsonify({"path": str(p.resolve()), "parent": parent, "dirs": dirs, "roots": roots(),
+                    "notes": count_notes(p, 200, max_depth=2)})
+
+
+@app.post("/api/admin/vault")
+def admin_set_vault():
+    global VAULT_SOURCE
+    require_local()
+    data = request.get_json(force=True)
+    raw = (data.get("path") or "").strip()
+    if not raw:
+        abort(400, "Bitte einen Pfad angeben")
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        abort(400, "Bitte einen vollständigen Pfad angeben (z. B. /Volumes/Team/Notizen oder \\\\NAS\\Team\\Notizen)")
+    created = False
+    if not p.exists():
+        if not data.get("create"):
+            abort(404, f"Den Ordner gibt es nicht: {p}")
+        try:
+            p.mkdir(parents=True)
+            created = True
+        except OSError as e:
+            abort(400, f"Ordner konnte nicht angelegt werden: {e}")
+    if not p.is_dir():
+        abort(400, "Das ist kein Ordner")
+    try:  # Schreibrechte prüfen
+        probe = p / f".mindtool-probe-{uuid.uuid4().hex[:6]}"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError as e:
+        abort(403, f"Keine Schreibrechte in diesem Ordner: {e}")
+    p = p.resolve()
+    switch_vault(p)
+    if created:
+        ensure_welcome()
+    cfg = load_config()
+    cfg["vault"] = str(p)
+    cfg["recent"] = [str(p)] + [r for r in cfg.get("recent", []) if r != str(p)][:7]
+    save_config(cfg)
+    warn = None
+    if VAULT_SOURCE in ("Startparameter", "Umgebungsvariable"):
+        warn = (f"Hinweis: Mind-Tool wurde mit einem festen Ablageort ({VAULT_SOURCE}) gestartet. "
+                "Beim nächsten Start gilt wieder dieser – entferne ihn, damit die Einstellung dauerhaft wirkt.")
+    else:
+        VAULT_SOURCE = "Einstellungen"
+    return jsonify({"ok": True, "vault": str(p), "warning": warn})
 
 
 def parse_query(q: str):
@@ -588,32 +1127,6 @@ def search():
     return jsonify({"results": results, "words": words})
 
 
-@app.get("/api/lock")
-def api_lock():
-    return jsonify(lock_status())
-
-
-@app.post("/api/lock/heartbeat")
-def api_heartbeat():
-    st = lock_status()
-    if st["state"] in ("free", "mine", "stale"):
-        write_lock()
-        st = lock_status()
-    return jsonify(st)
-
-
-@app.post("/api/lock/takeover")
-def api_takeover():
-    write_lock()
-    return jsonify(lock_status())
-
-
-@app.post("/api/lock/release")
-def api_release():
-    release_lock()
-    return jsonify({"ok": True})
-
-
 # --------------------------------------------------------------------------- #
 def ensure_welcome():
     VAULT.mkdir(parents=True, exist_ok=True)
@@ -640,20 +1153,34 @@ Alle Notizen sind normale **Markdown-Dateien** im Vault-Ordner – du kannst sie
 
 
 def main():
-    global VAULT
+    global VAULT, VAULT_SOURCE
     ap = argparse.ArgumentParser(description="Mind-Tool – Ideen und Notizen in Markdown")
-    ap.add_argument("--vault", default=os.environ.get("MINDTOOL_VAULT", str(APP_DIR / "vault")))
+    ap.add_argument("--vault", help="Ablageort der Notizen (überschreibt die Einstellungen)")
     ap.add_argument("--host", default=os.environ.get("MINDTOOL_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("MINDTOOL_PORT", "5055")))
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
 
-    VAULT = Path(args.vault).expanduser().resolve()
-    ensure_welcome()
-    atexit.register(release_lock)
+    # Reihenfolge: Startparameter > Umgebungsvariable > Einstellungen > Standard
+    cfg = load_config()
+    if args.vault:
+        raw, VAULT_SOURCE = args.vault, "Startparameter"
+    elif os.environ.get("MINDTOOL_VAULT"):
+        raw, VAULT_SOURCE = os.environ["MINDTOOL_VAULT"], "Umgebungsvariable"
+    elif cfg.get("vault"):
+        raw, VAULT_SOURCE = cfg["vault"], "Einstellungen"
+    else:
+        raw, VAULT_SOURCE = str(APP_DIR / "vault"), "Standard"
+    VAULT = Path(raw).expanduser().absolute()
+
+    if VAULT_SOURCE == "Standard":
+        ensure_welcome()
+    elif not VAULT.is_dir():
+        print(f"⚠ Ablageort nicht erreichbar: {VAULT}\n  (Netzlaufwerk verbunden?) – in der App unter ⚙ Einstellungen änderbar.")
+    atexit.register(release_all_granted)
 
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '0.0.0.0') else args.host}:{args.port}"
-    print(f"Mind-Tool läuft: {url}\nVault: {VAULT}\nBeenden mit Strg+C")
+    print(f"Mind-Tool läuft: {url}\nVault: {VAULT}  ({VAULT_SOURCE})\nBeenden mit Strg+C")
     if not args.no_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     app.run(host=args.host, port=args.port, debug=False, threaded=True)

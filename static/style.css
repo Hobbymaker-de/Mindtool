@@ -148,3 +148,80 @@ a.tag:hover, .chip:hover { filter: brightness(1.2); }
 
 @media (max-width: 1100px) { #app { grid-template-columns: 44px 250px 1fr; } #right { display: none; } }
 @media (max-width: 720px) { #app { grid-template-columns: 44px 1fr; } #left { display: none; } body.show-left #left { display: flex; position: fixed; left: 44px; top: 0; bottom: 0; width: 280px; z-index: 30; } }
+
+/* Sperren */
+#lock-banner { background: var(--accent-soft); border: 1px solid var(--accent); color: var(--text); border-radius: 8px; padding: 9px 12px; margin-bottom: 14px; font-size: 13.5px; line-height: 1.45; }
+.tree-item .nt { overflow: hidden; text-overflow: ellipsis; }
+.tree-item .lk { margin-left: auto; padding-left: 6px; color: var(--danger); font-size: 12px; flex: none; }
+.tree-item .lk.mine { color: var(--accent); }
+#vault-info { cursor: pointer; }
+#vault-info:hover { color: var(--text); }
+
+/* Einstellungen */
+.dialog.settings { width: min(640px, 94vw); max-height: 84vh; display: flex; flex-direction: column; }
+.dialog.settings header { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+.dialog.settings header h3 { margin: 0; font-size: 16px; }
+.dialog.settings header button { color: var(--muted); font-size: 15px; padding: 2px 6px; border-radius: 5px; }
+.dialog.settings section { padding: 12px 18px 4px; overflow: auto; }
+.dialog.settings section + section { border-top: 1px solid var(--border); }
+.dialog.settings h4 { margin: 4px 0 10px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+.dialog.settings label { display: block; margin-bottom: 12px; font-size: 13.5px; }
+.dialog.settings label small { color: var(--faint); }
+.dialog.settings input:not([type=checkbox]) { width: 100%; margin-top: 5px; padding: 7px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); outline: none; }
+.dialog.settings input:focus { border-color: var(--accent); }
+.dialog.settings label.inline input.num { width: 70px; margin: 0 6px; display: inline-block; }
+.dialog.settings label.check { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.dialog.settings .row { display: flex; gap: 8px; align-items: center; }
+.dialog.settings .row input { margin-top: 0 !important; }
+.dialog.settings .row.end { justify-content: flex-end; margin-top: 8px; }
+.dialog.settings button:not(.chip-btn) { padding: 7px 14px; border-radius: 6px; background: var(--bg3); white-space: nowrap; }
+.dialog.settings button.primary { background: var(--accent); color: #fff; }
+.dialog.settings footer { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+#set-vault-info { margin-bottom: 10px; }
+#set-vault-info .path { font-family: var(--mono); font-size: 13px; word-break: break-all; }
+#set-vault-info .path.bad { color: var(--danger); }
+#browser { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg); }
+#br-roots { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.chip-btn { background: var(--tag-bg); color: var(--tag); padding: 3px 10px; border-radius: 999px; font-size: 12.5px; }
+#br-path { font-family: var(--mono); font-size: 12.5px; word-break: break-all; margin-bottom: 6px; }
+#br-list { max-height: 220px; overflow: auto; font-size: 13.5px; }
+#br-list .dir { padding: 4px 8px; border-radius: 5px; cursor: pointer; }
+#br-list .dir:hover { background: var(--bg3); }
+#set-recent { margin-top: 10px; font-size: 13px; }
+#set-recent .recent { font-family: var(--mono); font-size: 12.5px; padding: 3px 8px; border-radius: 5px; cursor: pointer; word-break: break-all; }
+#set-recent .recent:hover { background: var(--bg3); }
+#set-error { color: var(--danger); font-size: 13px; padding: 0 18px; }
+#set-error:empty { display: none; }
+
+/* Werkzeugleiste */
+#formatbar { display: flex; align-items: center; gap: 2px; padding: 4px 10px; border-bottom: 1px solid var(--border); background: var(--bg); flex-wrap: wrap; }
+#formatbar button { width: 30px; height: 30px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+#formatbar button:hover { background: var(--bg3); color: var(--text); }
+#formatbar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+#formatbar svg .f { fill: currentColor; stroke: none; }
+#formatbar .sep { width: 1px; height: 18px; background: var(--border); margin: 0 6px; }
+#formatbar.inactive button { opacity: .45; }
+#formatbar.inactive button:hover { opacity: 1; }
+#editor.dropping { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: 4px; }
+
+/* Bilder, Anhänge, Datei-Links */
+.markdown img { border-radius: 6px; border: 1px solid var(--border); }
+.markdown a.attachment::before { content: "📎 "; }
+.markdown a.filelink::before { content: "📁 "; }
+.markdown del { opacity: .6; }
+
+/* Codeblöcke */
+.markdown pre, .markdown .highlight pre { position: relative; line-height: 1.5; }
+.markdown .highlight { background: none !important; }
+.markdown .highlight pre { background: var(--code-bg); padding: 12px 14px; border-radius: 8px; overflow: auto; }
+.markdown pre button.copy { position: absolute; top: 6px; right: 6px; font-size: 11.5px; padding: 3px 8px; border-radius: 5px; background: var(--bg3); color: var(--muted); opacity: 0; transition: opacity .15s; font-family: var(--font); }
+.markdown pre:hover button.copy { opacity: 1; }
+.markdown pre button.copy:hover { color: var(--text); }
+
+/* Dialog "Datei verlinken" */
+#fd-list { max-height: 230px; overflow: auto; margin-top: 8px; font-size: 13px; border: 1px solid var(--border); border-radius: 8px; padding: 4px; }
+.fd-item { display: flex; justify-content: space-between; gap: 10px; padding: 5px 8px; border-radius: 5px; cursor: pointer; }
+.fd-item span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fd-item:hover { background: var(--bg3); }
+.fd-item .muted { flex: none; }
+#filedlg .row .muted { font-size: 12.5px; }
