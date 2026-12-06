@@ -1,6 +1,6 @@
 # Mind-Tool
 
-Eine schlanke Notiz- und Ideen-App im Stil von Obsidian. Alle Notizen sind **normale Markdown-Dateien** im Ordner `vault/`. Du kannst sie also jederzeit auch mit Obsidian, Typora, VS Code oder jedem Texteditor öffnen.
+Eine schlanke Notiz- und Ideen-App mit Verknüpfungen, Tags und Volltextsuche. Alle Notizen sind **normale Markdown-Dateien** im Ordner `vault/`. Du kannst sie also jederzeit auch mit jedem anderen Markdown-Editor oder einem einfachen Texteditor öffnen.
 
 ## Starten
 
@@ -13,7 +13,7 @@ Der Browser öffnet sich mit `http://localhost:5055`. Das Terminalfenster bleibt
 Optionen:
 
 ```
-python mindtool.py --vault ~/Pfad/zu/Notizen   # anderer Notiz-Ordner (z. B. ein bestehender Obsidian-Vault)
+python mindtool.py --vault ~/Pfad/zu/Notizen   # anderer Notiz-Ordner (z. B. eine bestehende Markdown-Sammlung)
 python mindtool.py --port 6000                  # anderer Port
 python mindtool.py --host 0.0.0.0               # im Heimnetz erreichbar machen (z. B. Tablet)
 ```

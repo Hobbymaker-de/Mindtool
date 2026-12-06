@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mind-Tool – eine kleine, Obsidian-artige Notiz-App.
+"""Mind-Tool – eine schlanke Notiz- und Ideen-App auf Markdown-Basis.
 
 Alle Notizen sind ganz normale Markdown-Dateien in einem Ordner ("Vault").
 Start:  python mindtool.py [--vault PFAD] [--port 5055] [--host 127.0.0.1]
@@ -205,8 +205,8 @@ LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 BLOCK_START_RE = re.compile(r"^\s*(?:[-*+]\s|\d+[.)]\s|>|\|)")
 
 
-def obsidian_blocks(text: str) -> str:
-    """Obsidian erlaubt Listen, Zitate und Tabellen direkt nach einer Textzeile –
+def normalize_blocks(text: str) -> str:
+    """Erlaubt Listen, Zitate und Tabellen direkt nach einer Textzeile –
     Python-Markdown braucht dort eine Leerzeile. Die wird hier ergänzt."""
     out, fence, prev = [], False, ""
     lines = [l.expandtabs(4) if LIST_ITEM_RE.match(l) else l for l in text.split("\n")]
@@ -234,7 +234,7 @@ def obsidian_blocks(text: str) -> str:
 
 def render(text: str, idx: dict[str, dict] | None = None) -> str:
     idx = idx if idx is not None else index()
-    body = obsidian_blocks(FRONTMATTER_RE.sub("", text, count=1))
+    body = normalize_blocks(FRONTMATTER_RE.sub("", text, count=1))
     out = []
     for is_code, chunk in split_code(body):
         if is_code:
@@ -520,7 +520,7 @@ def rename():
 
 @app.delete("/api/note")
 def delete():
-    """Verschiebt in den Papierkorb (.trash im Vault) – wie Obsidian."""
+    """Verschiebt in den Papierkorb (.trash im Vault), statt endgültig zu löschen."""
     require_write()
     p = safe_path(request.args.get("path", ""), must_exist=True)
     trash = VAULT / TRASH_DIR_NAME
@@ -622,7 +622,7 @@ def ensure_welcome():
     (VAULT / "Willkommen.md").write_text(
         """# Willkommen in Mind-Tool 🧠
 
-Alle Notizen sind normale **Markdown-Dateien** im Vault-Ordner – du kannst sie also auch mit Obsidian, Typora, VS Code & Co. öffnen.
+Alle Notizen sind normale **Markdown-Dateien** im Vault-Ordner – du kannst sie also auch mit jedem anderen Markdown-Editor öffnen.
 
 ## So funktioniert's
 - **Hashtags** wie #idee oder verschachtelt #projekt/website verschlagworten eine Notiz.
@@ -641,7 +641,7 @@ Alle Notizen sind normale **Markdown-Dateien** im Vault-Ordner – du kannst sie
 
 def main():
     global VAULT
-    ap = argparse.ArgumentParser(description="Mind-Tool – Markdown-Notizen im Obsidian-Stil")
+    ap = argparse.ArgumentParser(description="Mind-Tool – Ideen und Notizen in Markdown")
     ap.add_argument("--vault", default=os.environ.get("MINDTOOL_VAULT", str(APP_DIR / "vault")))
     ap.add_argument("--host", default=os.environ.get("MINDTOOL_HOST", "127.0.0.1"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("MINDTOOL_PORT", "5055")))
