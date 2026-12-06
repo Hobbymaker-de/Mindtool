@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mind-Tool</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <!-- Ribbon -->
+  <nav id="ribbon">
+    <button data-cmd="new" title="Neue Notiz (⌘/Strg+N)">＋</button>
+    <button data-cmd="quick" title="Schnell öffnen (⌘/Strg+O)">⌕</button>
+    <button data-cmd="daily" title="Tagesnotiz">▦</button>
+    <button data-cmd="folder" title="Neuer Ordner">⊞</button>
+    <span class="spacer"></span>
+    <button data-cmd="theme" title="Hell/Dunkel">◐</button>
+  </nav>
+
+  <!-- Linke Seitenleiste -->
+  <aside id="left">
+    <div class="tabs">
+      <button class="tab active" data-pane="files" title="Dateien">Dateien</button>
+      <button class="tab" data-pane="search" title="Suche">Suche</button>
+      <button class="tab" data-pane="tags" title="Tags">Tags</button>
+    </div>
+    <section class="pane active" id="pane-files">
+      <div class="pane-head">
+        <select id="sort">
+          <option value="name">Name (A–Z)</option>
+          <option value="mtime">Zuletzt geändert</option>
+        </select>
+      </div>
+      <div id="tree"></div>
+    </section>
+    <section class="pane" id="pane-search">
+      <div class="pane-head">
+        <input id="search-input" type="search" placeholder="Suchen…  (#tag, path:ordner, &quot;Phrase&quot;)" autocomplete="off">
+      </div>
+      <div id="search-results"></div>
+    </section>
+    <section class="pane" id="pane-tags">
+      <div class="pane-head"><input id="tag-filter" type="search" placeholder="Tags filtern…"></div>
+      <div id="tag-list"></div>
+    </section>
+    <div id="vault-info"></div>
+  </aside>
+
+  <!-- Hauptbereich -->
+  <main id="main">
+    <header id="toolbar">
+      <span id="breadcrumb"></span>
+      <span class="spacer"></span>
+      <span id="save-state"></span>
+      <button id="mode-btn" title="Lesen/Bearbeiten (⌘/Strg+E)">Lesen</button>
+      <button id="more-btn" title="Weitere Aktionen">⋯</button>
+    </header>
+    <div id="empty" class="empty">
+      <h2>Keine Notiz geöffnet</h2>
+      <p><a href="#" data-cmd="new">Neue Notiz erstellen</a> (⌘/Strg+N)</p>
+      <p><a href="#" data-cmd="quick">Notiz öffnen</a> (⌘/Strg+O)</p>
+    </div>
+    <div id="note" hidden>
+      <input id="title" spellcheck="false" autocomplete="off">
+      <div id="note-tags"></div>
+      <textarea id="editor" spellcheck="true" placeholder="Schreib los…  [[ für Links, # für Tags"></textarea>
+      <article id="preview" class="markdown" hidden></article>
+    </div>
+  </main>
+
+  <!-- Rechte Seitenleiste -->
+  <aside id="right">
+    <h4>Rückverweise</h4>
+    <div id="backlinks"></div>
+    <h4>Gliederung</h4>
+    <div id="outline"></div>
+  </aside>
+</div>
+
+<!-- Overlays -->
+<div id="palette" class="overlay" hidden>
+  <div class="dialog">
+    <input id="palette-input" placeholder="Notiz suchen oder neu anlegen…" autocomplete="off">
+    <div id="palette-list"></div>
+    <div class="hint">↑↓ navigieren · ↵ öffnen · ⇧↵ neu anlegen · Esc schließen</div>
+  </div>
+</div>
+<div id="modal" class="overlay" hidden>
+  <div class="dialog small">
+    <div id="modal-body"></div>
+    <div id="modal-buttons"></div>
+  </div>
+</div>
+<div id="menu" hidden></div>
+<div id="suggest" hidden></div>
+<div id="toast" hidden></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

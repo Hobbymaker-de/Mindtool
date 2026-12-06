@@ -1,0 +1,10 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Persönliche Notizen (eigener Vault, nicht Teil des Codes)
+vault/
+
+# System
+.DS_Store
