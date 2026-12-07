@@ -12,3 +12,6 @@ vault/
 # App-Bau
 build/
 dist/
+
+# Lokale Hinweise für Claude (nur über Synology Drive geteilt)
+CLAUDE.md
